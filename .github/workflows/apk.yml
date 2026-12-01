@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,8 +22,18 @@ jobs:
       - name: Compilar
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+        run: |
+          gradle :app:assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/*.apk Repostaje.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Repostaje-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: Repostaje.apk
+      - name: Publicar para descargar desde el móvil
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.${{ github.run_number }}
+          name: Repostaje v1.${{ github.run_number }}
+          body: Descarga **Repostaje.apk** desde el móvil e instálalo.
+          files: Repostaje.apk
+          make_latest: true
