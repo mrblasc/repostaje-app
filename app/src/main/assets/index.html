@@ -41,6 +41,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .drop input{position:absolute;inset:0;opacity:0;cursor:pointer;min-height:0}
 .drop img{max-width:100%;max-height:340px;border-radius:8px;display:block}
 .msg{font-size:15px;margin-top:10px;min-height:1.5em}
+.sum{font-size:17px;line-height:1.5;margin:6px 0 0;color:var(--ink)}.sum span{color:var(--mute)}
+.fixed.setup{border:2px solid var(--acc)}
 .msg.err{color:var(--acc)}.msg.ok{color:var(--ok)}
 .tk{position:sticky;top:16px}
 .strip{background:var(--paper);font-family:"Courier Prime",ui-monospace,monospace;padding:26px 22px 34px;box-shadow:0 18px 40px -18px rgba(0,0,0,.35);
@@ -67,7 +69,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .spin{display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:r .8s linear infinite;vertical-align:-3px;margin-right:6px}
 @keyframes r{to{transform:rotate(1turn)}}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
-@media(max-width:820px){.tk{position:static}}
+@media(max-width:820px){.tk{position:static}.fixed.setup{order:0}}
 </style>
 </head>
 <body>
@@ -78,7 +80,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
   <div class="grid">
     <div class="left">
       <section class="step photo">
-        <h2><span class="n">1</span>Foto del ticket</h2>
+        <h2><span class="n" id="photoN">1</span>Foto del ticket</h2>
         <p>Que se vea entero, recto y sin reflejos.</p>
         <label class="drop" id="drop">
           <input type="file" id="file" accept="image/*" capture="environment" aria-label="Hacer o elegir foto del ticket">
@@ -92,17 +94,24 @@ button:disabled{opacity:.45;cursor:not-allowed}
         <details id="rawBox" hidden><summary>Ver texto leído</summary><pre id="raw" style="white-space:pre-wrap;font-size:13px;max-height:260px;overflow:auto;background:var(--bg);padding:10px;border-radius:8px"></pre></details>
       </section>
 
-      <section class="step fixed">
-        <h2><span class="n">2</span>Tus datos fijos</h2>
-        <p>Se rellenan una vez y se quedan guardados solo en este dispositivo.</p>
-        <div class="f2">
-          <div><label class="lb" for="matricula">Matrícula</label><input id="matricula" autocomplete="off" autocapitalize="characters"></div>
-          <div><label class="lb" for="conductor">Conductor</label><input id="conductor" autocomplete="name"></div>
-          <div><label class="lb" for="dni">DNI</label><input id="dni" autocomplete="off" autocapitalize="characters"></div>
-          <div><label class="lb" for="departamento">Departamento</label><select id="departamento"></select></div>
-          <div><label class="lb" for="provincia">Provincia</label><select id="provincia"></select></div>
+      <section class="step fixed" id="fixed">
+        <h2><span class="n" id="fixN">2</span>Tus datos</h2>
+        <div id="fixSum" hidden>
+          <p class="sum"><b id="sumA"></b><br><span id="sumB"></span></p>
+          <div class="row"><button class="ghost" id="editFix">Cambiar mis datos</button></div>
         </div>
-        <div class="msg ok" id="fixMsg" role="status"></div>
+        <div id="fixForm">
+          <p>Solo la primera vez. Se guardan en este móvil y se ponen solos en todos los tickets.</p>
+          <div class="f2">
+            <div><label class="lb" for="matricula">Matrícula</label><input id="matricula" autocomplete="off" autocapitalize="characters"></div>
+            <div><label class="lb" for="conductor">Conductor</label><input id="conductor" autocomplete="name"></div>
+            <div><label class="lb" for="dni">DNI</label><input id="dni" autocomplete="off" autocapitalize="characters"></div>
+            <div><label class="lb" for="departamento">Departamento</label><select id="departamento"></select></div>
+            <div><label class="lb" for="provincia">Provincia</label><select id="provincia"></select></div>
+          </div>
+          <div class="row"><button id="saveFix">Guardar mis datos</button><button class="ghost" id="cancelFix" hidden>Cancelar</button></div>
+        </div>
+        <div class="msg" id="fixMsg" role="status"></div>
       </section>
     </div>
 
@@ -272,20 +281,46 @@ function fill(sel, opts, extra){ const s=$(sel); s.innerHTML=''; const o0=docume
   for(const v of opts.concat(extra||[])){ const o=document.createElement('option'); o.value=v; o.textContent=v; s.appendChild(o); } }
 fill('departamento', DEPTS); fill('provincia', PROVS); fill('combustible', FUELS, ['Otro']);
 
-function save(){ const d={}; for(const k of FIXED) d[k]=$(k).value.trim(); try{ localStorage.setItem(KEY, JSON.stringify(d)); }catch(e){} }
-function load(){ try{ const d=JSON.parse(localStorage.getItem(KEY)); if(d) for(const k of FIXED) if(d[k]) $(k).value=d[k]; }catch(e){} }
+let savedFix = null;
+function save(){ const d={}; for(const k of FIXED) d[k]=$(k).value.trim(); try{ localStorage.setItem(KEY, JSON.stringify(d)); }catch(e){} savedFix = d; }
+function load(){ try{ const d=JSON.parse(localStorage.getItem(KEY)); if(d){ for(const k of FIXED) if(d[k]) $(k).value=d[k]; savedFix = d; } }catch(e){} }
+const complete = d => !!d && FIXED.every(k => d[k] && String(d[k]).trim());
+// Muestra los datos fijos como resumen (ya guardados) o como formulario (primera vez o al cambiarlos)
+function showFixed(edit){
+  const ok = complete(savedFix);
+  const sec = $('fixed'), photo = document.querySelector('.photo');
+  const first = !ok;
+  sec.classList.toggle('setup', first);
+  if(first){ photo.parentNode.insertBefore(sec, photo); $('fixN').textContent='1'; $('photoN').textContent='2'; }
+  else { photo.after(sec); $('fixN').textContent='2'; $('photoN').textContent='1'; }
+  const form = first || edit;
+  $('fixForm').hidden = !form; $('fixSum').hidden = form; $('cancelFix').hidden = !(ok && edit);
+  if(ok){ $('sumA').textContent = savedFix.conductor + ' · ' + savedFix.matricula; $('sumB').textContent = 'DNI ' + savedFix.dni + ' · ' + savedFix.departamento + ' · ' + savedFix.provincia; }
+}
+$('saveFix').addEventListener('click', () => {
+  for(const k of ['matricula','dni']) $(k).value = $(k).value.trim().toUpperCase();
+  const falta = FIXED.filter(k => !$(k).value.trim());
+  const fm = $('fixMsg');
+  if(falta.length){ fm.className='msg err'; fm.textContent='Rellena todos los campos para guardar.'; $(falta[0]).focus(); return; }
+  save(); fm.className='msg ok'; fm.textContent='Guardado. A partir de ahora se ponen solos.';
+  showFixed(false); update();
+  setTimeout(() => { if(fm.textContent.startsWith('Guardado')) fm.textContent=''; }, 4000);
+});
+$('editFix').addEventListener('click', () => { $('fixMsg').textContent=''; showFixed(true); $('matricula').focus(); });
+$('cancelFix').addEventListener('click', () => { for(const k of FIXED) $(k).value = savedFix[k] || ''; $('fixMsg').textContent=''; showFixed(false); update(); });
 
 const num = v => String(v ?? '').trim().replace(/[€\s]/g,'').replace('.',',');
 
 function update(){
   $('otroRow').hidden = $('combustible').value !== 'Otro';
-  const fx = FIXED.map(k => $(k).value.trim());
+  const fx = FIXED.map(k => (savedFix && savedFix[k]) || '');
   const who = $('who'); who.textContent = '';
-  if(fx.every(v => !v)){ who.textContent = 'Rellena tus datos fijos (paso 2).'; }
+  if(fx.every(v => !v)){ who.textContent = 'Primero guarda tus datos (arriba).'; }
   else { const b=document.createElement('b'); b.textContent = [fx[0], fx[1]].filter(Boolean).join(' · ') || '—'; who.append(b, document.createElement('br'), [fx[3], fx[4]].filter(Boolean).join(' · ')); }
   const missing = [];
   const lab = {fecha:'fecha',hora:'hora',combustible:'combustible',precio:'precio/litro',litros:'litros',importe:'importe',km:'kilometraje',matricula:'matrícula',conductor:'conductor',dni:'DNI',departamento:'departamento',provincia:'provincia'};
-  for(const k of ['fecha','hora','combustible','precio','litros','importe','km',...FIXED]) if(!$(k).value.trim()) missing.push(lab[k]);
+  for(const k of ['fecha','hora','combustible','precio','litros','importe','km']) if(!$(k).value.trim()) missing.push(lab[k]);
+  if(!complete(savedFix)) missing.push('tus datos');
   $('chk').textContent = missing.length ? 'Falta: ' + missing.join(', ') : 'Todo listo ✓';
   $('chk').style.color = missing.length ? 'var(--acc)' : 'var(--ok)';
 
@@ -293,7 +328,7 @@ function update(){
   const set = (k,v) => { v = String(v||'').trim(); if(v) u.searchParams.set(k, v); };
   const f=$('fecha').value, h=$('hora').value;
   if(f) set(E.fecha, h ? f + ' ' + h : f);
-  for(const k of FIXED) set(E[k], $(k).value);
+  for(const k of FIXED) set(E[k], savedFix && savedFix[k]);
   set(E.km, $('km').value.replace(/[^\d]/g,''));
   if($('combustible').value === 'Otro'){ set(E.combustible, '__other_option__'); set(E.combustible + '.other_option_response', $('otro').value); }
   else set(E.combustible, $('combustible').value);
@@ -301,7 +336,7 @@ function update(){
   const a = $('open'); a.href = u.toString(); a.setAttribute('aria-disabled','false');
 }
 
-for(const k of FIXED) $(k).addEventListener('input', () => { save(); update(); $('fixMsg').textContent = 'Guardado en este dispositivo.'; });
+for(const k of FIXED) $(k).addEventListener('input', update);
 for(const k of TICKET) $(k).addEventListener('input', update);
 
 async function shrink(file){
@@ -362,7 +397,7 @@ $('go').addEventListener('click', async () => {
   }finally{ busy = false; b.textContent = 'Leer datos del ticket'; b.disabled = !img; }
 });
 
-load(); update();
+load(); showFixed(false); update();
 }
 </script>
 </body>
