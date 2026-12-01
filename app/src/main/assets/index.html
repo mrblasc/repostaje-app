@@ -89,6 +89,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
           <button class="ghost" id="reset" hidden>Nuevo ticket</button>
         </div>
         <div class="msg" id="msg" role="status"></div>
+        <details id="rawBox" hidden><summary>Ver texto leído</summary><pre id="raw" style="white-space:pre-wrap;font-size:13px;max-height:260px;overflow:auto;background:var(--bg);padding:10px;border-radius:8px"></pre></details>
       </section>
 
       <section class="step fixed">
@@ -158,24 +159,32 @@ async function ocr(blob){
 function parseTicket(raw){
   const out = {fecha:'', hora:'', combustible:'', precio:'', litros:'', importe:'', km:''};
   if(!raw) return out;
-  const text = String(raw).replace(/\r/g,'');
+  const text = String(raw).replace(/\r/g,'')
+    .replace(/(\d)[OoØøQD](?=[\d,.])/g,'$10').replace(/(\d[,.]\d?)[OoØøQD]/g,'$10')
+    .replace(/(\d)\s*[,.]\s+(\d{2,3})(?!\d)/g,'$1,$2');
   const T = text.toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
   const lines = T.split('\n').map(l => l.trim()).filter(Boolean);
 
-  // ---- fecha
-  let m = T.match(/\b(\d{1,2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{4}|\d{2})\b/);
-  if(m){
-    let d=+m[1], mo=+m[2], y=+m[3]; if(y<100) y+=2000;
-    if(d>=1&&d<=31&&mo>=1&&mo<=12&&y>=2000&&y<=2099) out.fecha = y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0');
-  }
-  if(!out.fecha){
-    m = T.match(/\b(20\d{2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{1,2})\b/);
-    if(m) out.fecha = m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0');
-  }
-  // ---- hora (la primera HH:MM válida)
-  for(const h of T.matchAll(/\b([01]?\d|2[0-3])\s*[:h]\s*([0-5]\d)(?::[0-5]\d)?\b/g)){
-    out.hora = h[1].padStart(2,'0')+':'+h[2]; break;
-  }
+  // ---- fecha: mejor con año de 4 cifras y junto a FECHA/DATA; años de 2 cifras solo si son cercanos
+  const thisY = new Date().getFullYear();
+  const dates = [];
+  lines.forEach((l, i) => {
+    for(const m of l.matchAll(/(?<!\d)(\d{1,2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{4}|\d{2})(?!\d)/g)){
+      let d=+m[1], mo=+m[2], y=+m[3]; const y4 = m[3].length===4; if(!y4) y+=2000;
+      if(d<1||d>31||mo<1||mo>12||Math.abs(y-thisY)>1) continue;
+      dates.push({s: y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'), score: (y4?2:0) + (/FECHA|DATA|DATE/.test(l)?3:0), i});
+    }
+    for(const m of l.matchAll(/(?<!\d)(20\d{2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{1,2})(?!\d)/g)){
+      if(Math.abs(+m[1]-thisY)>1) continue;
+      dates.push({s: m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0'), score: 2 + (/FECHA|DATA|DATE/.test(l)?3:0), i});
+    }
+  });
+  if(dates.length){ dates.sort((a,b) => b.score-a.score || a.i-b.i); out.fecha = dates[0].s; }
+  let m;
+  // ---- hora: preferir la que va junto a HORA
+  const horas = [];
+  lines.forEach((l, i) => { for(const h of l.matchAll(/(?<![\d:])([01]?\d|2[0-3])\s*[:h]\s*([0-5]\d)(?::[0-5]\d)?(?![\d])/g)) horas.push({s: h[1].padStart(2,'0')+':'+h[2], score: /HORA|HORE|TIME/.test(l)?1:0, i}); });
+  if(horas.length){ horas.sort((a,b) => b.score-a.score || a.i-b.i); out.hora = horas[0].s; }
 
   // ---- combustible
   if(/AD\s*-?\s*BLUE/.test(T)) out.combustible = 'AD BLUE';
@@ -187,8 +196,8 @@ function parseTicket(raw){
   // ---- números
   const nums = []; // {v, dec, line}
   lines.forEach((l, i) => {
-    for(const x of l.matchAll(/(?<![\d,.])(\d{1,4})[.,](\d{2,3})(?![\d,.])/g)){
-      nums.push({v: parseFloat(x[1]+'.'+x[2]), dec: x[2].length, line: i});
+    for(const x of l.matchAll(/(?<![\d,.])(\d{1,4})[.,](\d{2,3})(?![\d,.])(\s*(?:€|EUR))?/g)){
+      nums.push({v: parseFloat(x[1]+'.'+x[2]), dec: x[2].length, line: i, eur: !!x[3]});
     }
   });
   const near = (re, pred) => { // número en la misma línea que la palabra, o en la siguiente
@@ -219,7 +228,9 @@ function parseTicket(raw){
       }
 
   // importes "con descuento": el total pagado puede ser menor que precio×litros
-  const totalKw = near(/TOTAL|IMPORTE|A PAGAR|TARJETA|EFECTIVO|PAGADO|VISA|MASTERCARD/, isI);
+  const isHeader = l => /PRODUCTO|LITROS.*IMPORTE|IMPORTE.*LITROS|€\/L.*IMPORTE/.test(l);
+  const totalKw = (() => { for(let i=0;i<lines.length;i++) if(!isHeader(lines[i]) && /TOTAL|IMPORTE|A PAGAR|TARJETA|EFECTIVO|PAGADO|VISA|MASTERCARD/.test(lines[i])){
+      const c = nums.filter(n => (n.line===i || n.line===i+1) && isI(n) && n.dec===2); if(c.length) return c; } return []; })();
   if(best){
     out.precio = best.p.toFixed(3); out.litros = best.l.toFixed(2); out.importe = best.t.toFixed(2);
     // si hay un TOTAL explícito distinto (descuento), usar ese
@@ -232,16 +243,25 @@ function parseTicket(raw){
     const p = pk.find(n=>n.dec===3) || pk[0] || p3[0];
     const lk = near(/LITROS|\bLTS?\b|\bLTRS\b|\bLITRE|\bVOL|CANTIDAD|\bL\b/, n => isL(n) && (!p || n.v !== p.v));
     let l = lk[0];
-    const t = totalKw.length ? totalKw.reduce((a,b)=>b.v>a.v?b:a) : null;
+    let t = totalKw.length ? totalKw.reduce((a,b)=>b.v>a.v?b:a) : null;
+    if(!t){
+      // en tickets por columnas el total suele salir repetido (importe, total tarjeta, total venta)
+      const money = nums.filter(n => n.dec===2 && n.v>=5 && n.v<=600 && (!p || n.v!==p.v));
+      const cnt = {}; money.forEach(n => cnt[n.v] = (cnt[n.v]||0) + 1 + (n.eur?1:0));
+      const ks = Object.keys(cnt).map(Number).sort((a,b) => cnt[b]-cnt[a] || b-a);
+      if(ks.length && cnt[ks[0]] >= 2) t = {v: ks[0]};
+    }
+    if(t && p && t.v < p.v*2) t = null; // un importe de menos de 2 litros no es creíble
     if(p) out.precio = p.v.toFixed(3);
     if(t) out.importe = t.v.toFixed(2);
+    if(l && p && t && Math.abs(l.v*p.v - t.v) > Math.max(0.1, t.v*0.01)) l = null;
     if(l) out.litros = l.v.toFixed(2);
     else if(p && t) out.litros = (t.v / p.v).toFixed(2);
     if(!p && l && t) out.precio = (t.v / l.v).toFixed(3);
   }
 
   // ---- kilómetros (algunas tarjetas de flota los imprimen)
-  m = T.match(/(?:KM|KILOMETR\w*|KMS)\s*[:.]?\s*(\d{3,7})\b/);
+  m = T.match(/(?:\bKM|KILOMETR\w*|KMS)\s*[:.]?\s*(\d{3,7})\b/);
   if(m) out.km = m[1];
   return out;
 }
@@ -288,7 +308,7 @@ async function shrink(file){
   const url = URL.createObjectURL(file);
   try{
     const im = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
-    const s = Math.min(1, 1800 / Math.max(im.naturalWidth, im.naturalHeight));
+    const s = Math.min(1, 2400 / Math.max(im.naturalWidth, im.naturalHeight));
     const c = document.createElement('canvas'); c.width = Math.round(im.naturalWidth*s); c.height = Math.round(im.naturalHeight*s);
     c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
     return await new Promise(res => c.toBlob(b => res(b || file), 'image/jpeg', 0.85));
@@ -310,7 +330,7 @@ drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('
 $('reset').addEventListener('click', () => {
   img = null; $('file').value = ''; for(const k of TICKET) $(k).value = '';
   $('dropTxt').innerHTML = '<b>Toca para hacer o elegir una foto</b><br><span style="color:var(--mute);font-size:14px">o arrástrala aquí</span>';
-  $('reset').hidden = true; $('go').disabled = true; $('msg').textContent = ''; update();
+  $('reset').hidden = true; $('go').disabled = true; $('msg').textContent = ''; $('rawBox').hidden = true; $('rawBox').open = false; update();
 });
 
 
@@ -321,7 +341,9 @@ $('go').addEventListener('click', async () => {
   busy = true; b.disabled = true; b.innerHTML = '<span class="spin"></span>Leyendo…';
   m.className = 'msg'; m.textContent = 'Leyendo el ticket…';
   try{
-    let out = parseTicket(await ocr(img));
+    const rawText = await ocr(img);
+    $('raw').textContent = rawText || '(no se ha leído texto)'; $('rawBox').hidden = false;
+    let out = parseTicket(rawText);
     out = out || {};
     const g = k => out[k] == null ? '' : String(out[k]).trim();
     let n = 0;
@@ -332,7 +354,7 @@ $('go').addEventListener('click', async () => {
     for(const k of ['precio','litros','importe']) if(g(k)){ $(k).value = num(g(k)); n++; }
     if(g('km')) $('km').value = g('km').replace(/[^\d]/g,'');
     update();
-    if(n){ m.className = 'msg ok'; m.textContent = 'Leídos ' + n + ' datos. Revísalos bien en el ticket de la derecha y añade el kilometraje.'; if(!$('km').value) $('km').focus({preventScroll:true}); }
+    if(n){ m.className = 'msg ok'; m.textContent = 'Leídos ' + n + ' datos. Revísalos bien en el ticket' + ($('km').value ? '.' : ' y añade el kilometraje.'); if(!$('km').value) $('km').focus({preventScroll:true}); }
     else { m.className = 'msg err'; m.textContent = 'No he encontrado datos. Prueba con una foto más nítida y con el ticket entero.'; }
   }catch(e){
     m.className = 'msg err';
