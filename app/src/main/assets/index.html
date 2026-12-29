@@ -62,6 +62,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .who{font-size:14px;color:var(--mute);text-align:center;padding:4px 0}
 .who b{color:var(--ink)}
 .chk{font-size:14px;margin-top:8px;text-align:center}
+.kmh{font-size:13px;color:var(--mute);text-align:right;padding:2px 0 0;min-height:0}.kmh:empty{display:none}.kmh.warn{color:var(--acc);font-weight:bold}
 .stamp{margin-top:16px;text-align:center}
 .stamp a{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 20px;border-radius:10px;background:var(--acc);color:#fff;font:700 16px Archivo,sans-serif;text-decoration:none}
 .stamp a[aria-disabled=true]{opacity:.4;pointer-events:none}
@@ -125,6 +126,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
         <div class="fld"><label for="litros">Litros</label><input id="litros" inputmode="decimal" placeholder=" "></div>
         <div class="fld"><label for="importe">Importe €</label><input id="importe" inputmode="decimal" placeholder=" "></div>
         <div class="fld"><label for="km">Kilometraje</label><input id="km" inputmode="numeric" placeholder=" "></div>
+        <div class="kmh" id="kmHint" aria-live="polite"></div>
         <div class="chk" id="chk"></div>
         <div class="sep">DATOS FIJOS</div>
         <div class="who" id="who"></div>
@@ -150,6 +152,10 @@ const FUELS = ['Gasolina 95','Diésel','AD BLUE','GLP'];
 const FIXED = ['matricula','conductor','dni','departamento','provincia'];
 const TICKET = ['fecha','hora','combustible','otro','precio','litros','importe','km'];
 const KEY = 'repostaje.fijos.v1';
+const LKM = 'repostaje.ultimokm.v1';
+let lastKm = 0;
+try{ lastKm = +localStorage.getItem(LKM) || 0; }catch(e){}
+const fmtKm = v => Number(v).toLocaleString('es-ES');
 function b64(blob){ return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob); }); }
 // Reconocimiento de texto en el móvil (Google ML Kit, sin internet), a través de la app Android.
 const ocrWait = {};
@@ -269,9 +275,18 @@ function parseTicket(raw){
     if(!p && l && t) out.precio = (t.v / l.v).toFixed(3);
   }
 
-  // ---- kilómetros (algunas tarjetas de flota los imprimen)
-  m = T.match(/(?:\bKM|KILOMETR\w*|KMS)\s*[:.]?\s*(\d{3,7})\b/);
-  if(m) out.km = m[1];
+  // ---- kilómetros: solo con etiqueta clara, nunca el punto kilométrico de la dirección (Ctra. C-17 km 4,85)
+  const kmLabel = /KILOMETR\w*|QUILOMETR\w*|ODOMETR\w*|CUENTAKM\w*|\bKMS?\b\s*[:.=]|\bKM\s*ACTUAL\w*|\bKM\s+(?=\d{4})/;
+  const road = /CTRA|CARRETERA|\bCR\.|AUTOVIA|AUTOPISTA|\bPK\b|\b(?:N|C|A|AP|B|BV|T|L|GI|C\s*V)\s*-\s*\d/;
+  const kmNum = str => { const x = str.match(/(?<![\d,.])(\d{1,3}(?:[.\s]\d{3})+|\d{2,7})(?![\d]|[.,]\d)/); return x ? x[1].replace(/[.\s]/g,'') : ''; };
+  for(let i = 0; i < lines.length && !out.km; i++){
+    const l = lines[i];
+    if(!kmLabel.test(l) || road.test(l)) continue;
+    let v = kmNum(l.slice(l.search(kmLabel)).replace(kmLabel, ''));
+    // etiqueta y número en líneas distintas (tickets por columnas)
+    if(!v && i + 1 < lines.length && /^[\d.\s]+(?:KMS?)?$/.test(lines[i+1])) v = kmNum(lines[i+1]);
+    if(v && +v >= 10 && +v <= 2000000) out.km = String(+v);
+  }
   return out;
 }
 
@@ -311,7 +326,18 @@ $('cancelFix').addEventListener('click', () => { for(const k of FIXED) $(k).valu
 
 const num = v => String(v ?? '').trim().replace(/[€\s]/g,'').replace('.',',');
 
+function kmCheck(){
+  const h = $('kmHint'), v = +$('km').value.replace(/[^\d]/g,'');
+  h.className = 'kmh'; h.textContent = '';
+  if(!lastKm){ return; }
+  if(!v){ h.textContent = 'Último enviado: ' + fmtKm(lastKm) + ' km'; return; }
+  const d = v - lastKm;
+  if(d < 0){ h.className = 'kmh warn'; h.textContent = '¡Ojo! Es menor que el último (' + fmtKm(lastKm) + ' km). Revísalo.'; }
+  else if(d > 3000){ h.className = 'kmh warn'; h.textContent = '¡Ojo! ' + fmtKm(d) + ' km más que el último (' + fmtKm(lastKm) + '). Revísalo.'; }
+  else h.textContent = '+' + fmtKm(d) + ' km desde el último repostaje';
+}
 function update(){
+  kmCheck();
   $('otroRow').hidden = $('combustible').value !== 'Otro';
   const fx = FIXED.map(k => (savedFix && savedFix[k]) || '');
   const who = $('who'); who.textContent = '';
@@ -335,9 +361,14 @@ function update(){
   set(E.precio, num($('precio').value)); set(E.litros, num($('litros').value)); set(E.importe, num($('importe').value));
   const a = $('open'); a.href = u.toString(); a.setAttribute('aria-disabled','false');
 }
+$('open').addEventListener('click', () => {
+  const v = +$('km').value.replace(/[^\d]/g,'');
+  if(v){ lastKm = v; try{ localStorage.setItem(LKM, String(v)); }catch(e){} kmCheck(); }
+});
 
 for(const k of FIXED) $(k).addEventListener('input', update);
 for(const k of TICKET) $(k).addEventListener('input', update);
+$('km').addEventListener('change', () => { $('km').value = $('km').value.replace(/[^\d]/g,''); update(); });
 
 async function shrink(file){
   const url = URL.createObjectURL(file);
@@ -389,7 +420,8 @@ $('go').addEventListener('click', async () => {
     for(const k of ['precio','litros','importe']) if(g(k)){ $(k).value = num(g(k)); n++; }
     if(g('km')) $('km').value = g('km').replace(/[^\d]/g,'');
     update();
-    if(n){ m.className = 'msg ok'; m.textContent = 'Leídos ' + n + ' datos. Revísalos bien en el ticket' + ($('km').value ? '.' : ' y añade el kilometraje.'); if(!$('km').value) $('km').focus({preventScroll:true}); }
+    if(n && $('kmHint').classList.contains('warn')){ m.className = 'msg err'; m.textContent = 'Leídos ' + n + ' datos, pero el kilometraje no cuadra con el último: revísalo antes de enviar.'; }
+    else if(n){ m.className = 'msg ok'; m.textContent = 'Leídos ' + n + ' datos. Revísalos bien en el ticket' + ($('km').value ? '.' : ' y añade el kilometraje.'); if(!$('km').value) $('km').focus({preventScroll:true}); }
     else { m.className = 'msg err'; m.textContent = 'No he encontrado datos. Prueba con una foto más nítida y con el ticket entero.'; }
   }catch(e){
     m.className = 'msg err';
